@@ -1,46 +1,37 @@
-import cloudconvert
+"""PDF <-> EPUB conversion through the CloudConvert API."""
 import os
 
-CLOUDCONVERT_API_KEY = os.environ.get("CLOUDCONVERT_API_KEY")
+import cloudconvert
 
-cloudconvert.configure(api_key=CLOUDCONVERT_API_KEY)
 
-def convert_file(input_path, output_format):
+def _task(job, name):
+    return next(t for t in job["tasks"] if t["name"] == name)
+
+
+def convert_file(input_path, output_format, output_dir):
+    """Convert input_path to output_format and return the path of the new file."""
+    cloudconvert.configure(api_key=os.environ["CLOUDCONVERT_API_KEY"])
+
     job = cloudconvert.Job.create(payload={
         "tasks": {
-            "import-my-file": {
-                "operation": "import/upload"
-            },
-            "convert-my-file": {
+            "upload": {"operation": "import/upload"},
+            "convert": {
                 "operation": "convert",
-                "input": "import-my-file",
+                "input": "upload",
                 "output_format": output_format,
             },
-            "export-my-file": {
-                "operation": "export/url",
-                "input": "convert-my-file"
-            }
+            "export": {"operation": "export/url", "input": "convert"},
         }
     })
 
-    upload_task = job['tasks'][0]
-    upload_url = upload_task['result']['form']['url']
-    upload_params = upload_task['result']['form']['parameters']
+    if not cloudconvert.Task.upload(file_name=input_path, task=_task(job, "upload")):
+        raise RuntimeError("Upload to CloudConvert failed")
 
-    with open(input_path, 'rb') as f:
-        files = {'file': (os.path.basename(input_path), f)}
-        response = cloudconvert.helpers.request("post", upload_url, data=upload_params, files=files)
+    export = _task(cloudconvert.Job.wait(id=job["id"]), "export")
+    if export["status"] != "finished":
+        raise RuntimeError("CloudConvert could not convert this file")
 
-    job_id = job['id']
-    cloudconvert.Job.wait(id=job_id)
-    job = cloudconvert.Job.get(id=job_id)
-
-    export_task = [task for task in job['tasks'] if task['name'] == 'export-my-file'][0]
-    file_url = export_task['result']['files'][0]['url']
-    file_name = export_task['result']['files'][0]['filename']
-
-    # Download the file
-    converted_file_path = f"converted_{file_name}"
-    cloudconvert.helpers.download(file_url, converted_file_path)
-
-    return converted_file_path
+    result = export["result"]["files"][0]
+    output_path = os.path.join(output_dir, f"output.{output_format}")
+    cloudconvert.download(url=result["url"], filename=output_path)
+    return output_path
